@@ -423,6 +423,7 @@ impl NodeMaterial {
             .args(spec.args)
             .env_clear()
             .env("HOME", &self.root)
+            .env("TMPDIR", &self.root)
             // Fixed public image paths, never inherited environment. NVIDIA
             // driver mounts appear after build-time ldconfig; cleared PATH and
             // loader paths must not hide runtime GPU probes/driver libraries.

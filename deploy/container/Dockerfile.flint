@@ -88,6 +88,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-server 
     && groupadd --gid 65532 m8s \
     && useradd --uid 65532 --gid 65532 --no-create-home --home-dir /var/lib/m8s --shell /bin/sh --password '*' m8s \
     && mkdir -p /run/sshd /models /usr/share/doc/flint
-COPY --chmod=0555 vast_provision.py /usr/local/lib/m8s/vast_provision.py
+COPY --from=build --chmod=0555 /src/m8s/deploy/container/vast_provision.py /usr/local/lib/m8s/vast_provision.py
 EXPOSE 2222/tcp
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/bin/python3", "/usr/local/lib/m8s/vast_provision.py", "serve"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/bin/python3", "-I", "/usr/local/lib/m8s/vast_provision.py", "serve"]

@@ -457,9 +457,15 @@ m8s-agent --vast-node CONFIG NONCE_FILE NODE_KEY_FILE
 
 This is a node-side entrypoint, not an owner-side LAUNCH command or Ready claim.
 The launching owner must first journal the resource, reserve the full cost
-liability and arm independently surviving cleanup. The node reads only Vast's
-`CONTAINER_ID` and per-instance `CONTAINER_API_KEY`; it never loads `VAST_API_KEY`
-or an owner signing key. Provider and native errors remain opaque.
+liability and arm independently surviving cleanup. The Linux agent requires UID
+65532, no-new-privileges and a connected local broker socket on stdin. It sets
+itself non-dumpable, verifies its identity inputs, then requests the per-instance
+credential with a single byte (1). The broker sends 1–4096 printable non-space
+ASCII bytes and closes the socket. The agent refuses `CONTAINER_API_KEY` in
+its environment. The provisioner passes only `PATH` and `CONTAINER_ID`.
+The model gets a clean environment and null stdin. Provider and native errors
+remain opaque. See [Vast worker isolation](../../deploy/container/README.md#worker-isolation)
+for kernel requirements.
 
 All three inputs must be explicitly selected canonical absolute regular files,
 mode 0600, owned by the effective user, with one link and no extended ACL. Their

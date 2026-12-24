@@ -48,7 +48,10 @@ class Provision(unittest.TestCase):
         self.assertEqual(config['ForceCommand'],
                          '/usr/bin/python3 -I /usr/local/lib/m8s/vast_provision.py receive')
 
-    def test_ssh_key_retires_at_first_attempt_even_if_frame_is_invalid(self):
+    @mock.patch.object(P.socket, 'socket')
+    def test_ssh_key_retires_at_first_attempt_even_if_frame_is_invalid(self, local_socket):
+        channel = local_socket.return_value.__enter__.return_value
+        channel.recv.return_value = b'\x01'
         with tempfile.TemporaryDirectory() as root, \
                 mock.patch.object(P, 'ROOT', Path(root)), \
                 mock.patch.object(P, 'SSHD', Path(root)), \
@@ -67,6 +70,57 @@ class Provision(unittest.TestCase):
             self.assertEqual(output.buffer.getvalue(), b'')
             with self.assertRaises(FileExistsError):
                 P.receive()
+            channel.connect.assert_called_once_with(str(P.SSHD / 'handoff'))
+
+    @mock.patch.object(P.socket, 'SO_PEERCRED', 17, create=True)
+    def test_credential_requires_correct_peer_exited_listener_and_agent_request(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(P, 'ROOT', Path(root)), \
+                mock.patch.object(P, 'SSHD', Path(root)):
+            (P.ROOT / 'provision-consumed').touch()
+            listener = mock.Mock()
+            listener.poll.return_value = None
+            channel = mock.Mock()
+            channel.getsockopt.return_value = struct.pack('3i', 123, P.UID + 1, P.GID)
+            with self.assertRaises(ValueError):
+                P.handoff(listener, channel, b'synthetic')
+            listener.terminate.assert_not_called()
+            channel.getsockopt.return_value = struct.pack('3i', 123, P.UID, P.GID)
+            listener.wait.return_value = 1
+            with self.assertRaises(ValueError):
+                P.handoff(listener, channel, b'synthetic')
+            channel.sendall.assert_not_called()
+            listener.wait.return_value = 0
+            for request in (b'', b'\x01'):
+                for name in ('handoff', 'authorized_keys', 'host_key', 'host_key.pub'):
+                    (P.SSHD / name).touch()
+                channel.reset_mock()
+                channel.recv.return_value = request
+                P.handoff(listener, channel, b'synthetic')
+                expected = [mock.call(b'\x01')]
+                if request:
+                    expected.append(mock.call(b'synthetic'))
+                self.assertEqual(channel.sendall.call_args_list, expected)
+                self.assertEqual(list(P.SSHD.iterdir()), [P.ROOT / 'provision-consumed'])
+
+    def test_tcp_policy_preserves_dynamic_inference_without_ssh_or_plain_http(self):
+        ports = dict(P.tcp_permissions('32768 60999'))
+        for port in (22, 80, 2222, 2375, 8080, 8888, 32767, 61000):
+            self.assertNotIn(port, ports)
+        for port in (443, 53):
+            self.assertEqual(ports[port], P.CONNECT_TCP)
+        for port in (32768, 60999, 9337):
+            self.assertEqual(ports[port], P.CONNECT_TCP | P.BIND_TCP)
+        self.assertEqual(ports[0], P.BIND_TCP)
+        self.assertEqual(ports[3131], P.BIND_TCP)
+        for bad in ('', '1 65535', '33000 32999', '32768 65536', 'x y'):
+            with self.assertRaises(ValueError):
+                list(P.tcp_permissions(bad))
+
+    @mock.patch.object(P.LIBC, 'syscall', return_value=-1)
+    def test_failed_landlock_call_is_fatal(self, syscall):
+        with self.assertRaises(ValueError):
+            P.landlock(P.RESTRICT_SELF, 27, 0)
+        syscall.assert_called_once_with(P.RESTRICT_SELF, 27, 0)
 
     def test_raw_nonce_and_node_key_are_separate_from_public_config(self):
         config, raw, nonce, node_key = P.packet(io.BytesIO(self.frame()))

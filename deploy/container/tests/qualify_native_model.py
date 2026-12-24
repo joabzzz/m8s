@@ -7,13 +7,16 @@ printed or saved; only fixed error classifications and HTTP proof are emitted.
 import json
 import os
 from pathlib import Path
+import re
+import runpy
 import selectors
 import signal
 import subprocess
 import time
 import urllib.request
+from qualify_inference_access import exercise
 
-ROOT = Path('/tmp/m8s-native-model')
+ROOT = Path('/var/lib/m8s')
 MODEL = 'qwen2.5-0.5b-instruct-q4_k_m'
 SERVED_MODEL = 'local-gguf/sha256-74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db'
 
@@ -29,18 +32,24 @@ def main():
     config=ROOT/'runtime.toml'; config.write_text('');config.chmod(0o600);os.chown(config,65532,65532)
     def identity():
         os.setgroups([]);os.setgid(65532);os.setuid(65532)
+    policy = runpy.run_path('/usr/local/lib/m8s/vast_provision.py')
+    def worker_identity():
+        identity()
+        policy['restrict_worker']()
     child=subprocess.Popen(['/opt/mesh/mesh-llm','serve','--gguf','/models/'+MODEL+'.gguf',
         '--node-ownership',str(ROOT/'node-ownership.json'),'--node-ownership-required',
         '--config',str(config),'--trust-policy','allowlist','--trust-owner',(ROOT/'owner-id').read_text(),
         '--headless','--log-format','json','--no-default-plugins','--port','9337','--console','3131'],
-        env={'HOME':str(ROOT),'MESH_LLM_NODE_KEY_PATH':str(ROOT/'node-key'),
+        env={'HOME':str(ROOT),'TMPDIR':str(ROOT),'MESH_LLM_NODE_KEY_PATH':str(ROOT/'node-key'),
              'MESH_LLM_ANALYTICS':'0','DO_NOT_TRACK':'1'},
         stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
-        start_new_session=True,preexec_fn=identity)
+        start_new_session=True,preexec_fn=worker_identity)
     selector=selectors.DefaultSelector()
     for stream in (child.stdout,child.stderr):
         os.set_blocking(stream.fileno(),False);selector.register(stream,selectors.EVENT_READ)
     categories=set();count=0
+    rejections=set()
+    tails={}
     patterns={
         b'unexpected argument':'unexpected-argument', b'error:':'cli-error',
         b'permission denied':'filesystem-permission-denied', b'mismatched':'identity-mismatch',
@@ -57,13 +66,18 @@ def main():
             if not data: selector.unregister(event.fileobj);continue
             count+=len(data)
             if count>2*1024*1024: raise RuntimeError('native-output-bound-exceeded')
+            # Require an explicit worker rejection matching the test peer's display ID.
+            chunk = tails.get(event.fd, b'') + data
+            for peer, reason in re.findall(rb'Rejecting peer ([a-zA-Z0-9]+) due to owner policy: (UntrustedOwner|Unsigned)', chunk):
+                rejections.add((peer.decode('ascii'), reason.decode('ascii')))
+            tails[event.fd] = chunk[-160:]
             lower=data.lower()
             for pattern,category in patterns.items():
                 if pattern in lower: categories.add(category)
     opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    def request(path,body=None):
+    def request(path,body=None,port=9337):
         data=None if body is None else json.dumps(body).encode()
-        req=urllib.request.Request('http://127.0.0.1:9337'+path,data=data,headers={'Content-Type':'application/json'})
+        req=urllib.request.Request(f'http://127.0.0.1:{port}'+path,data=data,headers={'Content-Type':'application/json'})
         with opener.open(req,timeout=2 if body is None else 60) as r:
             raw=r.read(65537);assert len(raw)<=65536
             return json.loads(raw)
@@ -87,6 +101,7 @@ def main():
         content=result['choices'][0]['message']['content']
         assert isinstance(content,str) and content.strip()
         print(json.dumps({'schema':'m8s.offline-native-model/v1','model':result['model'],'real_native_inference':True,'owner_routed':False,'network':'none','completion':content}))
+        exercise(request, drain, rejections, identity, SERVED_MODEL)
         return 0
     finally:
         try: os.killpg(child.pid,signal.SIGTERM)

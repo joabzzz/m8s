@@ -26,3 +26,4 @@ COPY --from=agent-build --chmod=0555 /out/m8s-agent /usr/local/bin/m8s-agent
 COPY --from=agent-build --chmod=0555 /src/m8s/deploy/container/vast_provision.py /usr/local/lib/m8s/vast_provision.py
 ARG M8S_SOURCE_REVISION
 LABEL io.m8s.agent-source-revision="${M8S_SOURCE_REVISION}"
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/bin/python3", "-I", "/usr/local/lib/m8s/vast_provision.py", "serve"]

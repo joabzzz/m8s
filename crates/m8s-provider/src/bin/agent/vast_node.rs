@@ -24,11 +24,18 @@ use std::{
     io::{Read, Write},
     net::SocketAddr,
     num::NonZeroU64,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::fd::AsFd,
+    os::unix::{
+        fs::{MetadataExt, OpenOptionsExt},
+        net::UnixStream,
+    },
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
+
+#[path = "listeners.rs"]
+mod listeners;
 
 type Result<T> = std::result::Result<T, &'static str>;
 const REFUSED: &str = "secure Vast node refused; owner cleanup remains required";
@@ -231,11 +238,46 @@ fn announce(stage: &'static [u8]) -> Result<()> {
     output.flush().map_err(|_| REFUSED)
 }
 
+// The SSH receiver passes a single, already connected local socket on stdin.
+// Read without stdio buffering so no duplicate secret is left in a global buffer.
+fn read_credential(mut source: impl Read + Write) -> Result<SecretValue> {
+    source.write_all(&[1]).map_err(|_| REFUSED)?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(4097));
+    source
+        .take(4097)
+        .read_to_end(&mut bytes)
+        .map_err(|_| REFUSED)?;
+    if bytes.is_empty() || bytes.len() > 4096 || !bytes.iter().all(|b| (33..=126).contains(b)) {
+        return Err(REFUSED);
+    }
+    Ok(SecretValue::new(std::mem::take(&mut *bytes)))
+}
+
+#[cfg(target_os = "linux")]
+fn protect_agent() -> Result<()> {
+    // Never expose provider memory to same-UID native children through ptrace
+    // or /proc. This flag has to be set AFTER the receiver execs the agent.
+    use nix::sys::prctl;
+    if nix::unistd::Uid::effective().as_raw() != 65532
+        || !prctl::get_no_new_privs().map_err(|_| REFUSED)?
+        || std::env::var_os("CONTAINER_API_KEY").is_some()
+    {
+        return Err(REFUSED);
+    }
+    prctl::set_dumpable(false).map_err(|_| REFUSED)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn protect_agent() -> Result<()> {
+    Err(REFUSED)
+}
+
 pub(super) fn run() -> Result<()> {
     let paths: Vec<_> = std::env::args_os().skip(2).collect();
     if paths.len() != 3 {
         return Err("usage: m8s-agent --vast-node CONFIG NONCE_FILE NODE_KEY_FILE");
     }
+    protect_agent()?;
     let mut config: Config =
         serde_json::from_slice(private_input(Path::new(&paths[0]), 65536)?.expose())
             .map_err(|_| REFUSED)?;
@@ -260,13 +302,17 @@ pub(super) fn run() -> Result<()> {
     }
     let verifier = Mp001CertificateVerifier::new(pin, std::mem::take(&mut config.trust))
         .map_err(|_| REFUSED)?;
-    announce(m8s_provider::vast::provision_protocol::IDENTITY)?;
-    // Only the provider-injected per-instance credential. Never VAST_API_KEY.
-    let credential = SecretValue::new(
-        std::env::var("CONTAINER_API_KEY")
-            .map_err(|_| REFUSED)?
-            .into_bytes(),
+    let channel = UnixStream::from(
+        std::io::stdin()
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(|_| REFUSED)?,
     );
+    channel
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|_| REFUSED)?;
+    let credential = read_credential(channel)?;
+    announce(m8s_provider::vast::provision_protocol::IDENTITY)?;
     let mut provider = ScopedDestroyHttps::new(config.instance_id, move || {
         Ok(SecretValue::new(credential.expose().to_vec()))
     })
@@ -360,6 +406,7 @@ fn run_supervised(
         if signals.requested() {
             return Err(REFUSED);
         }
+        listeners::check().await?;
         let binding = bind_control(secret_key, owner, config.bind_address);
         let endpoint = tokio::time::timeout(Duration::from_secs(10), binding)
             .await
@@ -412,9 +459,21 @@ fn run_supervised(
             plan,
             driver,
             async {
-                while !signals.requested() {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                }
+                let shutdown = async {
+                    while !signals.requested() {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                };
+                let exposure = async {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        if listeners::check().await.is_err() {
+                            eprintln!("m8s native diagnostic: node-policy-error");
+                            return;
+                        }
+                    }
+                };
+                tokio::select! { () = shutdown => (), () = exposure => () }
             },
             clock,
         )
@@ -438,6 +497,33 @@ fn run_supervised(
 mod tests {
     use super::*;
     use std::{io::Write, os::unix::fs::DirBuilderExt};
+
+    #[test]
+    fn broker_credential_is_bounded_and_never_trimmed() {
+        let (mut broker, agent) = UnixStream::pair().unwrap();
+        broker.write_all(b"synthetic-only").unwrap();
+        broker.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(read_credential(agent).unwrap().expose(), b"synthetic-only");
+        let mut request = Vec::new();
+        broker.read_to_end(&mut request).unwrap();
+        assert_eq!(request, [1]);
+        let exchange = |data: &[u8]| {
+            let (mut broker, agent) = UnixStream::pair().unwrap();
+            broker.write_all(data).unwrap();
+            broker.shutdown(std::net::Shutdown::Write).unwrap();
+            read_credential(agent)
+        };
+        assert!(exchange(&[b'x'; 4096]).is_ok());
+        for invalid in [
+            b"".as_slice(),
+            b"key\n",
+            b"two words",
+            &[0xff],
+            &[b'x'; 4097],
+        ] {
+            assert_eq!(exchange(invalid).err(), Some(REFUSED));
+        }
+    }
 
     #[test]
     fn private_inputs_reject_aliases_permissions_and_oversize() {

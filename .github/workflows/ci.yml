@@ -58,6 +58,9 @@ jobs:
       - name: Lint Dockerfile pins and layering
         run: python3 -B deploy/container/release.py audit --dockerfiles deploy/container
 
+      - name: Test Vast isolation in disposable offline containers
+        run: ./scripts/test-vast-isolation
+
       - name: Run mock demo
         run: |
           export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"

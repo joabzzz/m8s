@@ -69,15 +69,28 @@ def main():
             wrong_client[wrong_client.index('-i')+1] = str(root/'wrong-host')
             result = subprocess.run(wrong_client, input=b'', capture_output=True, timeout=10, env=env)
             check(result.returncode == 255 and not Path('/var/lib/m8s/provision-consumed').exists())
-            result = subprocess.run(args, input=b'bad-frame', capture_output=True, timeout=10, env=env)
-            check(result.returncode==1)
-            check(b'Vast provisioning refused; owner cleanup required' in result.stderr)
+            # Keep the original session open while testing the retired listener.
+            with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, env=env) as session:
+                until = time.monotonic() + 10
+                while Path('/run/m8s-sshd/host_key').exists():
+                    check(time.monotonic() < until and session.poll() is None)
+                    time.sleep(0.05)
+                check(server.poll() is None and session.poll() is None)
+                with socket.socket() as probe:
+                    import errno
+                    probe.settimeout(2)
+                    check(probe.connect_ex(('127.0.0.1', 2222)) == errno.ECONNREFUSED)
+                check(not Path('/var/lib/m8s/instance-api-key').exists())
+                check(not Path('/run/m8s-sshd/handoff').exists())
+                _, error = session.communicate(b'bad-frame', timeout=10)
+                check(session.returncode == 1)
+                check(b'Vast provisioning refused; owner cleanup required' in error)
             check(Path('/var/lib/m8s/provision-consumed').is_file())
             check(not Path('/var/lib/m8s/config.json').exists())
             check(not Path('/var/lib/m8s/material').exists())
-            result = subprocess.run(args, input=b'', capture_output=True, timeout=10, env=env)
-            check(result.returncode == 255 and b'Permission denied' in result.stderr)
-            print('PASS: SSH rejects wrong host and client keys and retires the pinned key after one attempt')
+            check(server.wait(timeout=10) == 0)
+            print('PASS: SSH rejects unpinned keys, closes the listener and preserves the original session')
         finally:
             try:
                 os.killpg(server.pid, signal.SIGTERM)

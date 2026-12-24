@@ -23,3 +23,4 @@ COPY normalize_cuda_arch.py /usr/local/lib/m8s/normalize_cuda_arch.py
 COPY tests/qualify_product_integrity.py /usr/local/lib/m8s/qualify_product_integrity.py
 RUN --network=none python3 /usr/local/lib/m8s/normalize_cuda_arch.py \
     && python3 /usr/local/lib/m8s/qualify_product_integrity.py
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/bin/python3", "-I", "/usr/local/lib/m8s/vast_provision.py", "serve"]

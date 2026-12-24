@@ -84,6 +84,9 @@ def main():
             check(result.stdout == b'M8S_NODE_CONFIG_V1\nM8S_NODE_IDENTITY_V1\n')
             check(b'secure Vast node refused' in result.stderr)
             check(not Path('/var/lib/m8s/material').exists())
+            check(not Path('/var/lib/m8s/instance-api-key').exists())
+            check(not Path('/run/m8s-sshd/handoff').exists())
+            check(server.wait(timeout=10) == 0)
             print('PASS: pinned SSH valid frame reaches real agent config/identity validation; offline synthetic credential refuses before listener or model startup')
 
         finally:

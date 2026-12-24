@@ -11,7 +11,7 @@ client device. The controller has a separate iroh key on that same device.
 
 | Access path | Enforcement |
 | --- | --- |
-| Provisioning on TCP 2222 | A single Ed25519 launch key can invoke only `provision-v1`. SSH disables forwarding, user startup scripts, PTYs and root login. When the receiver claims the attempt, new SSH authorizations stop. Concurrent sessions cannot overwrite that claim. |
+| Provisioning on TCP 2222 | A single Ed25519 launch key can invoke only `provision-v1`. SSH disables forwarding, user startup scripts, PTYs and root login. The first provisioner claims the attempt exclusively. The broker stops the listener before acknowledging the claim. Only the established session continues. |
 | Bootstrap and control on UDP 40100 | The worker checks the client's exact iroh identity after TLS authentication on both protocols. It rejects other keys before handling application data. |
 | Model and console | Native ports 9337 and 3131 stay unpublished. Both mesh processes require certificates and allowlist the launch owner. The worker checks the owner ID against its pinned signing key and refuses extra trusted owners. |
 
@@ -21,31 +21,81 @@ even a null mapping, the launcher refuses provisioning and requests cleanup. A r
 does not prove the rental was removed. Preserve the reservation until
 provider-confirmed absence.
 
-**Limits.** [Vast maps ports on a public IP](https://docs.vast.ai/guides/instances/docker-environment).
-Other machines can send packets to those ports. SSH remains listening after
-the key retires. The native mesh authorizes by issuer, so a third certificate
-signed by the same launch owner could also be trusted. Never reuse a signing
-key from a shared mesh for this flow. For a strict two-endpoint limit even
-with such a certificate, MeshLLM must pin the opposite native endpoint on
-both devices. These controls assume a trusted GPU host and provider. They do
-not protect plaintext in GPU memory from a privileged machine operator.
+### Worker isolation
+
+The hardened images require **Linux amd64, Landlock ABI 4 or newer**, access to
+the Landlock system calls, and readable IPv4 and IPv6 TCP tables in
+`/proc/self/net`. The ephemeral port range must start at 16384 or higher.
+Incompatible hosts fail closed. Check support on the intended host kernel
+before using this build for paid work. Old image digests retain their old
+behavior. Rebuild the agent and provisioning script together.
+The agent overlays and Flint recipe copy both from the same pinned source
+archive. The CPU packaging recipe (`Dockerfile.vast`) requires `AGENT_IMAGE`
+set to the immutable digest reference of that rebuilt agent overlay.
+
+* A root broker starts OpenSSH with a clean environment. After an authenticated
+  claim it checks the local socket peer's UID and GID, waits for the SSH master
+  to exit, then unlinks its socket and SSH keys. A subreaper keeps the existing
+  session alive. The broker only sends the instance key when the protected
+  agent requests it, then drops privileges and re-execs as a wait-only process.
+  No credential file is created. The provider still injects the key into the
+  initial container environment.
+* The receiver requires UID and GID 65532, no extra groups, and empty effective,
+  permitted, inheritable and ambient capability sets. It disables privilege
+  gains on exec, sets umask 077 and disables core files. The agent disables
+  ptrace access through Linux's dumpable flag before reading its credential.
+  The model shares its UID and node identity, so it can still affect local
+  availability. Independent owner cleanup remains necessary.
+* [Landlock](https://docs.kernel.org/userspace-api/landlock.html) limits file
+  writes to the private worker home, shared memory and existing device I/O.
+  Native temporary files use the private material directory. TCP connects
+  are limited to ports 53, 443, 9337 and the kernel ephemeral range. TCP binds
+  are limited to 9337, 3131, port zero and that same range. MeshLLM chooses a
+  dynamic local HTTP backend port and then rebinds it.
+* The agent checks the container's TCP listeners before bootstrap and every
+  second during supervision. Any non-loopback listener, any listener on 2222,
+  or an unreadable or malformed table triggers shutdown and cleanup. Sampling
+  cannot prevent a brief exposure between checks.
+
+**Limits.** [Vast publishes mappings on a public IP](https://docs.vast.ai/guides/instances/docker-environment).
+Other machines can send packets to the mapped ports. The network policy
+filters TCP port numbers across all destinations. It does not restrict IP
+addresses, hostnames or UDP, which carries iroh traffic. It cannot guarantee
+that only two devices exchange packets. The native mesh trusts certificates
+from the fresh launch issuer. A third certificate from that issuer could be
+trusted, so never reuse a shared signing key. These controls assume a trusted
+GPU host and provider. A privileged machine operator remains outside this
+protection.
 
 ### Qualification before deployment
 
-Rebuild the client and worker together. Existing image digests retain their
-original access policies. The Linux provider tests exercise real loopback TLS
-with a client, a worker and an unrelated peer on both protocols.
+Run from the workspace root on Linux amd64 with Docker available.
 
 ```sh
 cargo test --locked -j2 -p m8s-provider --all-features
 python3 -B -m unittest discover -s deploy/container/tests
+scripts/test-vast-isolation
 ```
 
-Run `tests/qualify_provision_runtime.py` and `tests/qualify_node_inputs.py`
-in **separate fresh disposable Linux image stages** with `--network=none`.
-They use synthetic keys and create one-use state. Verify rejection of a wrong
-host pin, wrong client key and replay, and that a valid frame reaches agent
-identity verification. Never distribute the qualification stages.
+The Linux provider tests exercise real loopback TLS with an unrelated peer.
+The isolation script builds a disposable image and runs three fresh containers
+with networking disabled. It checks inherited write and TCP restrictions,
+wrong SSH keys, refusal of new connections during an established session and
+the real agent's synthetic offline startup. These tests require no rental.
+
+To check actual inference, use the hardened CPU image containing the small
+GGUF and a MeshLLM binary supporting certificate-required client mode. Create
+a fresh private fixture with `cargo run --locked -j2 -p m8s-cli --features
+prototype-vast --example native_model_fixture -- /absolute/new-fixture`.
+Mount it read-only at `/fixture` and this directory's `tests` read-only at
+`/checks` in a disposable `--network none` container. Run
+`/usr/bin/python3 /checks/qualify_native_model.py` as its entrypoint.
+The check requires a real completion through the certified client. An unsigned
+client and one certified by another issuer receive the same invite. Neither
+may discover the model or receive a completion. The worker must log the
+corresponding owner-policy rejection for each client. A timeout
+or missing log is inconclusive and fails the check. Remove the temporary
+fixture after use. Neither the fixture nor test image belongs in a release.
 
 ## Flint runtime-only image
 
@@ -63,7 +113,7 @@ at source commit `962aeb2faabe74f5fa809b8b61eaad2f9b816e18`.
 
 Use an isolated build context containing only:
 
-- `Dockerfile.flint`, `artifacts.py` and `vast_provision.py` from this directory;
+- `Dockerfile.flint` and `artifacts.py` from this directory;
 - `flint-model-artifact.json`, copied as `model-artifact.json`;
 - `mesh-source.tar`, a root-level source archive of the selected native commit;
 - `m8s-source.tar`, a root-level source archive of the reviewed m8s commit.
@@ -107,7 +157,8 @@ models, production scheduling, signed-image verification, or final billing.
 SSH provisioner from the same source archive in an existing full-node image.
 Supply the reviewed runtime image by immutable digest and a clean,
 SHA256-pinned `m8s-source.tar`. Both recipes retain the runtime image's model
-and entrypoint command without recompiling mesh-llm, llama.cpp or the UI.
+without recompiling mesh-llm, llama.cpp or the UI. They run the provisioner
+in Python isolated mode.
 The registry and target caches are separate from the native mesh build caches;
 compilation runs with networking disabled and at most two jobs.
 

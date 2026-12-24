@@ -69,6 +69,7 @@ impl NodeMaterial {
             .arg("--json")
             .env_clear()
             .env("HOME", &self.root)
+            .env("TMPDIR", &self.root)
             .env("MESH_LLM_ANALYTICS", "0")
             .env("DO_NOT_TRACK", "1");
         let bytes = super::process::capture(command, deadline, CAP)?;

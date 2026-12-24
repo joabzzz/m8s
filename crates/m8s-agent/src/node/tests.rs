@@ -169,7 +169,15 @@ fn exact_private_files_and_enforcing_native_command_never_expose_secret_bytes() 
         assert!(!args.iter().any(|a| a == forbidden));
     }
     let env: Vec<_> = command.get_envs().collect();
-    assert_eq!(env.len(), 6);
+    assert_eq!(env.len(), 7);
+    assert!(
+        env.iter()
+            .any(|(k, v)| *k == "TMPDIR" && *v == Some(f.root().as_os_str()))
+    );
+    assert!(
+        !env.iter()
+            .any(|(k, _)| *k == "CONTAINER_API_KEY" || *k == "VAST_API_KEY")
+    );
     assert!(
         env.iter()
             .any(|(k, v)| *k == "HOME" && *v == Some(f.root().as_os_str()))
