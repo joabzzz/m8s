@@ -1,5 +1,6 @@
 //! Restricted owner-to-node SSH provisioning. TLS bootstrap still separately
 //! authenticates the owner/node and consumes the nonce before native startup.
+use super::provision_protocol::{API_PORT, CONSOLE_PORT, CONTROL_BIND};
 use crate::vast::readonly::{access::NodeAccess, provisioning_log::HostPublicKey};
 use crate::{Error, Result};
 use m8s_secrets::SecretValue;
@@ -65,6 +66,9 @@ impl ProvisionPacket {
             || FIELDS.iter().any(|name| !object.contains_key(*name))
             || config["schema"] != "m8s.vast-node/v1"
             || config["container_id"] != instance.to_string()
+            || config["bind_address"] != CONTROL_BIND
+            || config["port"] != API_PORT
+            || config["console_port"] != CONSOLE_PORT
             || config["program"] != "/opt/mesh/mesh-llm"
             || !(matches!(
                 (config["model"].as_str(), config["gguf"].as_str()),

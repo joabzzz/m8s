@@ -1,5 +1,11 @@
 //! Secret-free progress on the already host-key-pinned SSH channel. These
 //! records never grant bootstrap admission, certificate validity, or Ready.
+// Only the direct control socket is mapped. Keep the native API and console
+// on their dedicated, unpublished ports in the v1 container.
+pub const CONTROL_BIND: &str = "0.0.0.0:40100";
+pub const API_PORT: u16 = 9337;
+pub const CONSOLE_PORT: u16 = 3131;
+
 pub const CONFIG: &[u8] = b"M8S_NODE_CONFIG_V1\n";
 pub const IDENTITY: &[u8] = b"M8S_NODE_IDENTITY_V1\n";
 pub const PROVIDER: &[u8] = b"M8S_NODE_PROVIDER_V1\n";

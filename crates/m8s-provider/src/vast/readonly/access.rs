@@ -81,10 +81,9 @@ fn public_ipv4(ip: Ipv4Addr) -> bool {
         && !(a == 198 && (b == 18 || b == 19))
         && !(a == 192 && b == 0)
 }
-fn mapped_port(row: &Value, name: &str) -> Result<u16> {
-    let mappings = row
-        .get("ports")
-        .and_then(|v| v.get(name))
+fn mapped_port(ports: &serde_json::Map<String, Value>, name: &str) -> Result<u16> {
+    let mappings = ports
+        .get(name)
         .and_then(Value::as_array)
         .filter(|v| (1..=2).contains(&v.len()))
         .ok_or(Error::Unavailable)?;
@@ -142,6 +141,19 @@ fn project_at(
         Some("running") => (),
         _ => return Err(Error::Unavailable),
     }
+    // Admit only the requested provisioning and control bindings. Unexpected
+    // entries (including malformed or null ones) are a policy refusal, not a
+    // transient missing mapping to retry until the rental deadline.
+    let ports = row
+        .get("ports")
+        .and_then(Value::as_object)
+        .ok_or(Error::Unavailable)?;
+    if ports
+        .keys()
+        .any(|name| !matches!(name.as_str(), "2222/tcp" | "40100/udp"))
+    {
+        return Err(Error::Invalid);
+    }
     let ip: Ipv4Addr = row
         .get("public_ipaddr")
         .and_then(Value::as_str)
@@ -151,9 +163,8 @@ fn project_at(
     if !public_ipv4(ip) {
         return Err(Error::Unavailable);
     }
-    let row = Value::Object(row.clone());
-    let ssh = SocketAddr::V4(SocketAddrV4::new(ip, mapped_port(&row, "2222/tcp")?));
-    let control = SocketAddr::V4(SocketAddrV4::new(ip, mapped_port(&row, "40100/udp")?));
+    let ssh = SocketAddr::V4(SocketAddrV4::new(ip, mapped_port(ports, "2222/tcp")?));
+    let control = SocketAddr::V4(SocketAddrV4::new(ip, mapped_port(ports, "40100/udp")?));
     Ok(Some(NodeAccess {
         instance,
         label: intent.label().into(),
@@ -210,6 +221,30 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
+        }
+    }
+    #[test]
+    fn unexpected_ports_refuse_even_with_both_required_mappings() {
+        for port in [
+            "22/tcp",
+            "9337/tcp",
+            "3131/tcp",
+            "2222/udp",
+            "40100/tcp",
+            "8888/tcp",
+        ] {
+            for extra in [
+                json!([{"HostIp":"0.0.0.0","HostPort":"14000"}]),
+                json!([]),
+                Value::Null,
+            ] {
+                let mut value = row();
+                value["instances"]["ports"][port] = extra;
+                assert!(matches!(
+                    project(&value, NonZeroU64::new(42).unwrap(), &intent()),
+                    Err(Error::Invalid)
+                ));
+            }
         }
     }
     #[test]

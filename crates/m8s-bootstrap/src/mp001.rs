@@ -26,6 +26,11 @@ pub struct Mp001TrustPin {
     owner_id: String,
 }
 impl Mp001TrustPin {
+    /// Canonical mesh owner identity derived from the pinned signing key.
+    pub fn owner_id(&self) -> &str {
+        &self.owner_id
+    }
+
     pub fn new(endpoint: EndpointId, mesh_signing_public_key: [u8; 32]) -> Result<Self> {
         let key = ed25519_dalek::VerifyingKey::from_bytes(&mesh_signing_public_key)
             .map_err(|_| Error::Certificate)?;

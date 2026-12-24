@@ -4,6 +4,7 @@ Run only in a disposable build stage of Dockerfile.vast with --network=none.
 Generated SSH keys and the instance fixture are synthetic and remain in that
 discarded stage; never copy its filesystem into the distributed image.
 """
+import hashlib
 import os
 import json
 import struct
@@ -68,7 +69,7 @@ def main():
             config = dict(schema='m8s.vast-node/v1', instance_id=42,
                 container_id='42', image_sha256='11'*32,
                 owner_endpoint=public, owner_signing_key=public,
-                mesh_owner_id='22'*32, owner_address='127.0.0.1:1',
+                mesh_owner_id=hashlib.sha256(bytes.fromhex(public)).hexdigest(), owner_address='127.0.0.1:1',
                 bind_address='0.0.0.0:40100', trust=dict(version=1, policy='off'),
                 program='/opt/mesh/mesh-llm',
                 gguf='/models/qwen2.5-0.5b-instruct-q4_k_m.gguf',

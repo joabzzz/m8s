@@ -1,4 +1,4 @@
-# Update only the m8s agent in the qualified immutable Qwen CUDA image.
+# Update the m8s agent and SSH provisioner in the qualified immutable Qwen CUDA image.
 # No native rebuild, model weights, credentials or untracked source inputs.
 FROM rust@sha256:ff521445a372125ed4f76e1453a1f8098f2d05332d1601d30db1c1f62757e730 AS agent-build
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -17,6 +17,7 @@ RUN --network=none \
     && install -D target/release/m8s-agent /out/m8s-agent
 FROM ghcr.io/joabzzz/m8s-prototype@sha256:be8d0675112d6a1051cb59aee61399abe4bdfaa1ac5a2b261dd1e37028c30dfb
 COPY --from=agent-build --chmod=0555 /out/m8s-agent /usr/local/bin/m8s-agent
+COPY --from=agent-build --chmod=0555 /src/m8s/deploy/container/vast_provision.py /usr/local/lib/m8s/vast_provision.py
 
 COPY normalize_cuda_arch.py /usr/local/lib/m8s/normalize_cuda_arch.py
 COPY tests/qualify_product_integrity.py /usr/local/lib/m8s/qualify_product_integrity.py

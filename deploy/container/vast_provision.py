@@ -69,6 +69,50 @@ def sync_directory(path):
         os.close(fd)
 
 
+SSHD_CONFIG = '''Port 2222
+ListenAddress 0.0.0.0
+HostKey /run/m8s-sshd/host_key
+PidFile /run/m8s-sshd/sshd.pid
+AuthorizedKeysFile none
+AuthorizedKeysCommand /usr/bin/python3 -I /usr/local/lib/m8s/vast_provision.py authorize
+AuthorizedKeysCommandUser m8s
+StrictModes yes
+AllowUsers m8s
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PubkeyAcceptedAlgorithms ssh-ed25519
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+PermitRootLogin no
+UsePAM no
+DisableForwarding yes
+AllowTcpForwarding no
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+PermitTTY no
+PermitUserEnvironment no
+PermitUserRC no
+MaxAuthTries 2
+MaxSessions 1
+MaxStartups 3:50:10
+LoginGraceTime 20
+LogLevel ERROR
+ForceCommand /usr/bin/python3 -I /usr/local/lib/m8s/vast_provision.py receive
+'''
+
+
+def authorize():
+    # OpenSSH may query twice per login. Retire the key as soon as receive()
+    # claims the one attempt. Concurrent sessions still race on O_EXCL below.
+    require(os.geteuid() == UID)
+    try:
+        (ROOT / 'provision-consumed').lstat()
+    except FileNotFoundError:
+        sys.stdout.buffer.write((SSHD / 'authorized_keys').read_bytes())
+
+
 def serve():
     require(os.geteuid() == 0)
     key = public_key(os.environ.get('M8S_PROVISION_SSH_KEY', ''))
@@ -85,7 +129,7 @@ def serve():
     write_new(ROOT / 'instance-api-key', credential)
     del credential
     write_new(SSHD / 'authorized_keys',
-              ('restrict,command="/usr/bin/python3 /usr/local/lib/m8s/vast_provision.py receive" '
+              ('restrict,command="/usr/bin/python3 -I /usr/local/lib/m8s/vast_provision.py receive" '
                + key + '\n').encode('ascii'), 0, 0)
     # sshd reads authorized_keys under the target user's identity. This file is
     # public and root-owned; host private keys in the same directory stay 0600.
@@ -98,32 +142,7 @@ def serve():
     host = (SSHD / 'host_key.pub').read_text().split()
     require(len(host) >= 2)
     host = public_key(' '.join(host[:2]))
-    config = '''Port 2222
-ListenAddress 0.0.0.0
-HostKey /run/m8s-sshd/host_key
-PidFile /run/m8s-sshd/sshd.pid
-AuthorizedKeysFile /run/m8s-sshd/authorized_keys
-StrictModes yes
-AllowUsers m8s
-PubkeyAuthentication yes
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-PermitEmptyPasswords no
-PermitRootLogin no
-UsePAM no
-AllowTcpForwarding no
-AllowAgentForwarding no
-X11Forwarding no
-PermitTunnel no
-PermitTTY no
-PermitUserEnvironment no
-MaxAuthTries 2
-MaxSessions 1
-LoginGraceTime 20
-LogLevel ERROR
-ForceCommand /usr/bin/python3 /usr/local/lib/m8s/vast_provision.py receive
-'''
-    write_new(SSHD / 'sshd_config', config.encode('ascii'), 0, 0)
+    write_new(SSHD / 'sshd_config', SSHD_CONFIG.encode('ascii'), 0, 0)
     sync_directory(ROOT)
     sync_directory(SSHD)
     print('M8S_PROVISION_HOST_KEY_V1 ' + host, flush=True)
@@ -149,6 +168,9 @@ def packet(stream):
     require(type(config) is dict and set(config) == CONFIG_FIELDS
             and config.get('schema') == 'm8s.vast-node/v1')
     # The full schema is additionally checked by the Rust node before bootstrap.
+    require(config.get('bind_address') == '0.0.0.0:40100'
+            and type(config.get('port')) is int and config['port'] == 9337
+            and type(config.get('console_port')) is int and config['console_port'] == 3131)
     require(config.get('program') == '/opt/mesh/mesh-llm')
     require((config.get('model') == MODEL
              and config.get('gguf') == '/models/' + MODEL + '.gguf')
@@ -188,8 +210,8 @@ def receive():
 
 if __name__ == '__main__':
     try:
-        require(len(sys.argv) == 2 and sys.argv[1] in ('serve', 'receive'))
-        {'serve': serve, 'receive': receive}[sys.argv[1]]()
+        require(len(sys.argv) == 2 and sys.argv[1] in ('serve', 'authorize', 'receive'))
+        {'serve': serve, 'authorize': authorize, 'receive': receive}[sys.argv[1]]()
     except Exception:
         print('Vast provisioning refused; owner cleanup required', file=sys.stderr)
         sys.exit(1)

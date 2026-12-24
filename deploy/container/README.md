@@ -3,6 +3,50 @@
 See [RELEASE.md](RELEASE.md) for the reproducible release pipeline (layer keys,
 checksums, provenance, digest diffing, context audit).
 
+## Private Vast rentals
+
+The prototype creates a fresh owner signing key for every launch. It signs
+the local MeshLLM client and the rented worker. Keep the signing key on the
+client device. The controller has a separate iroh key on that same device.
+
+| Access path | Enforcement |
+| --- | --- |
+| Provisioning on TCP 2222 | A single Ed25519 launch key can invoke only `provision-v1`. SSH disables forwarding, user startup scripts, PTYs and root login. When the receiver claims the attempt, new SSH authorizations stop. Concurrent sessions cannot overwrite that claim. |
+| Bootstrap and control on UDP 40100 | The worker checks the client's exact iroh identity after TLS authentication on both protocols. It rejects other keys before handling application data. |
+| Model and console | Native ports 9337 and 3131 stay unpublished. Both mesh processes require certificates and allowlist the launch owner. The worker checks the owner ID against its pinned signing key and refuses extra trusted owners. |
+
+The launcher checks the running instance's port map before provisioning and
+again after pinning the SSH host key. If either check finds an extra entry,
+even a null mapping, the launcher refuses provisioning and requests cleanup. A refusal
+does not prove the rental was removed. Preserve the reservation until
+provider-confirmed absence.
+
+**Limits.** [Vast maps ports on a public IP](https://docs.vast.ai/guides/instances/docker-environment).
+Other machines can send packets to those ports. SSH remains listening after
+the key retires. The native mesh authorizes by issuer, so a third certificate
+signed by the same launch owner could also be trusted. Never reuse a signing
+key from a shared mesh for this flow. For a strict two-endpoint limit even
+with such a certificate, MeshLLM must pin the opposite native endpoint on
+both devices. These controls assume a trusted GPU host and provider. They do
+not protect plaintext in GPU memory from a privileged machine operator.
+
+### Qualification before deployment
+
+Rebuild the client and worker together. Existing image digests retain their
+original access policies. The Linux provider tests exercise real loopback TLS
+with a client, a worker and an unrelated peer on both protocols.
+
+```sh
+cargo test --locked -j2 -p m8s-provider --all-features
+python3 -B -m unittest discover -s deploy/container/tests
+```
+
+Run `tests/qualify_provision_runtime.py` and `tests/qualify_node_inputs.py`
+in **separate fresh disposable Linux image stages** with `--network=none`.
+They use synthetic keys and create one-use state. Verify rejection of a wrong
+host pin, wrong client key and replay, and that a valid frame reaches agent
+identity verification. Never distribute the qualification stages.
+
 ## Flint runtime-only image
 
 `Dockerfile.flint` packages the CUDA runtime and m8s agent without model weights.
@@ -59,10 +103,11 @@ latest acceptance state. The public package was separately authorized; source
 publication is private. The small CPU-model proof does not qualify larger GPU
 models, production scheduling, signed-image verification, or final billing.
 
-`Dockerfile.agent` refreshes only the Rust m8s agent in an existing full-node
-image. Supply the reviewed runtime image by immutable digest and a clean,
-SHA256-pinned `m8s-source.tar`. It does not compile mesh-llm, llama.cpp or the UI,
-and retains the runtime image's baked model and provisioning entrypoint.
+`Dockerfile.agent` and `Dockerfile.agent-update` refresh the Rust agent and
+SSH provisioner from the same source archive in an existing full-node image.
+Supply the reviewed runtime image by immutable digest and a clean,
+SHA256-pinned `m8s-source.tar`. Both recipes retain the runtime image's model
+and entrypoint command without recompiling mesh-llm, llama.cpp or the UI.
 The registry and target caches are separate from the native mesh build caches;
 compilation runs with networking disabled and at most two jobs.
 
