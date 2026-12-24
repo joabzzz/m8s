@@ -26,11 +26,23 @@ def valid_frame():
 
 
 def main():
+    # Confirm the runner-built binary can load in the test image before SSH.
+    usage = subprocess.run(['/usr/local/bin/m8s-agent', '--vast-node'],
+                           capture_output=True, timeout=5, env=ENV)
+    if usage.returncode != 2 or b'usage: m8s-agent --vast-node' not in usage.stderr:
+        raise RuntimeError('the test image cannot start the Vast agent')
     with provision_server() as (_, args):
         result = subprocess.run(args, input=valid_frame(), capture_output=True, timeout=20, env=ENV)
-        check(result.returncode != 0)
-        check(result.stdout == b'M8S_NODE_CONFIG_V1\nM8S_NODE_IDENTITY_V1\n')
-        check(b'secure Vast node refused' in result.stderr)
+        config = b'M8S_NODE_CONFIG_V1\n'
+        identity = b'M8S_NODE_IDENTITY_V1\n'
+        # Report only known stage names. Never include raw SSH output.
+        if b'Vast provisioning refused' in result.stderr:
+            raise RuntimeError('receiver rejected the valid frame or worker policy')
+        if not result.stdout.startswith(config):
+            raise RuntimeError('agent did not confirm configuration')
+        if result.stdout != config + identity:
+            raise RuntimeError('unexpected progress after agent configuration')
+        check(result.returncode == 2 and b'secure Vast node refused' in result.stderr)
     print('PASS: agent validates the frame and identity, then refuses the offline credential')
 
 

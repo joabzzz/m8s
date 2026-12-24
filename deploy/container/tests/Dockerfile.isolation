@@ -1,6 +1,6 @@
-# Disposable Linux test only. Use the same pinned Debian base as Dockerfile.flint.
-FROM node@sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd9504c9af091d5281095a71e
-RUN apt-get update && apt-get install -y --no-install-recommends python3 openssh-server openssh-client \
+# Use the same Ubuntu 24.04 userspace as the CI runner that links the agent.
+FROM ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+RUN apt-get update && apt-get install -y --no-install-recommends python3 openssh-server openssh-client ca-certificates \
     && rm -f /etc/ssh/ssh_host_* && mkdir -p /run/sshd \
     && groupadd --gid 65532 m8s \
     && useradd --uid 65532 --gid 65532 --no-create-home --home-dir /var/lib/m8s --shell /bin/sh --password '*' m8s
