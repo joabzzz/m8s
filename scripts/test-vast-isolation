@@ -6,7 +6,8 @@ cargo build --locked -j 2 -p m8s-provider --features vast-node --bin m8s-agent
 context=$(mktemp -d)
 trap 'rm -rf "$context"' EXIT
 cp deploy/container/tests/Dockerfile.isolation "$context/Dockerfile"
-cp deploy/container/vast_provision.py deploy/container/tests/qualify_provision_runtime.py \
+cp deploy/container/vast_provision.py deploy/container/tests/qualify_ssh.py \
+    deploy/container/tests/qualify_provision_runtime.py \
     deploy/container/tests/qualify_node_inputs.py deploy/container/tests/qualify_worker_policy.py \
     "${CARGO_TARGET_DIR:-target}/debug/m8s-agent" "$context/"
 image=$(docker build --quiet "$context")

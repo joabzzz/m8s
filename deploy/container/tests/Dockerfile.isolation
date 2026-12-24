@@ -7,4 +7,4 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 openssh
 COPY --chmod=0555 vast_provision.py /usr/local/lib/m8s/vast_provision.py
 COPY --chmod=0555 m8s-agent /usr/local/bin/m8s-agent
 COPY qualify_*.py /checks/
-ENTRYPOINT ["/usr/bin/python3", "-I"]
+ENTRYPOINT ["/usr/bin/python3", "-E", "-s", "-B"]
