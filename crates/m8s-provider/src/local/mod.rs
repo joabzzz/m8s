@@ -510,6 +510,11 @@ mod tests {
         fn open(&self, args: &[&str]) -> Local {
             self.open_fixture(args, || {}).0
         }
+        #[track_caller]
+        fn assert_storage_error(&self) {
+            let (result, _) = open_fixture_result(&self.0, "owner-a", || command(&[]), || {});
+            assert!(matches!(result, Err(Error::Storage)));
+        }
         fn open_fixture(&self, args: &[&str], contended: impl FnMut()) -> (Local, usize) {
             let (result, retries) =
                 open_fixture_result(&self.0, "owner-a", || command(args), contended);
@@ -710,10 +715,7 @@ mod tests {
         let directory = Directory::new();
         assert!(DevelopmentCommand::new("sh".into(), vec![]).is_err());
         fs::write(directory.0.join("state.json"), b"not json").unwrap();
-        assert!(matches!(
-            Local::open_development(&directory.0, "owner-a".into(), command(&[])),
-            Err(Error::Storage)
-        ));
+        directory.assert_storage_error();
     }
     #[test]
     fn environment_is_cleared_without_reading_ambient_secrets() {
@@ -803,10 +805,7 @@ mod tests {
         let p = directory.open(&["-c", "exit 0"]);
         drop(p);
         fs::remove_file(directory.0.join("state.json")).unwrap();
-        assert!(matches!(
-            Local::open_development(&directory.0, "owner-a".into(), command(&[])),
-            Err(Error::Storage)
-        ));
+        directory.assert_storage_error();
     }
     #[test]
     fn symlink_store_is_not_followed() {
@@ -815,10 +814,7 @@ mod tests {
         let target = directory.0.join("synthetic-target");
         fs::write(&target, b"synthetic").unwrap();
         symlink(&target, directory.0.join("lock")).unwrap();
-        assert!(matches!(
-            Local::open_development(&directory.0, "owner-a".into(), command(&[])),
-            Err(Error::Storage)
-        ));
+        directory.assert_storage_error();
         assert_eq!(fs::read(target).unwrap(), b"synthetic");
     }
     #[test]
@@ -910,18 +906,12 @@ mod tests {
                         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
                     }
                 }
-                assert!(matches!(
-                    Local::open_development(&directory.0, "owner-a".into(), command(&[])),
-                    Err(Error::Storage)
-                ));
+                directory.assert_storage_error();
             }
         }
         let directory = Directory::new();
         fs::set_permissions(&directory.0, fs::Permissions::from_mode(0o750)).unwrap();
-        assert!(matches!(
-            Local::open_development(&directory.0, "owner-a".into(), command(&[])),
-            Err(Error::Storage)
-        ));
+        directory.assert_storage_error();
     }
     #[test]
     fn duplicate_json_record_ids_and_limits_are_rejected() {
@@ -946,24 +936,15 @@ mod tests {
         let error = serde_json::from_str::<State>(&duplicate).err().unwrap();
         assert!(error.to_string().contains("duplicate ID"));
         write_private(&path, duplicate.as_bytes());
-        assert!(matches!(
-            Local::open_development(&directory.0, "owner-a".into(), command(&[])),
-            Err(Error::Storage)
-        ));
+        directory.assert_storage_error();
         let records = (0..=MAX_RECORDS)
             .map(|n| (n.to_string(), record.clone()))
             .collect::<serde_json::Map<_, _>>();
         state["records"] = serde_json::Value::Object(records);
         write_private(&path, &serde_json::to_vec(&state).unwrap());
-        assert!(matches!(
-            Local::open_development(&directory.0, "owner-a".into(), command(&[])),
-            Err(Error::Storage)
-        ));
+        directory.assert_storage_error();
         write_private(&path, &vec![b' '; storage::MAX_BYTES + 1]);
-        assert!(matches!(
-            Local::open_development(&directory.0, "owner-a".into(), command(&[])),
-            Err(Error::Storage)
-        ));
+        directory.assert_storage_error();
     }
     #[test]
     fn anchor_or_lock_replacement_blocks_effects_without_repair() {
